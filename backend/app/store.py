@@ -26,6 +26,10 @@ class Store:
                     for name, rows in SEED_ROWS.items()
                 ],
             )
+            # 条款覆盖核验等领域账本：与通用模块表隔离，记录结构由领域服务自持。
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS ledgers (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
+            )
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
@@ -54,6 +58,59 @@ class Store:
 
     def module_names(self):
         return sorted(SEED_ROWS)
+
+    def ledger_names(self) -> list[str]:
+        with closing(self.connect()) as db:
+            return [name for (name,) in db.execute("SELECT name FROM ledgers ORDER BY name")]
+
+    def ledger_rows(self, name: str) -> list[dict]:
+        """读取领域账本；处于写事务内时复用同一连接，保证快照一致。"""
+        active = self.active.get()
+        if active:
+            db, _module, _records = active
+            row = db.execute(
+                "SELECT records FROM ledgers WHERE name=?", (name,)
+            ).fetchone()
+            return json.loads(row[0]) if row else []
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT records FROM ledgers WHERE name=?", (name,)
+            ).fetchone()
+            return json.loads(row[0]) if row else []
+
+    @staticmethod
+    def read_ledger(db, name: str) -> list[dict]:
+        row = db.execute(
+            "SELECT records FROM ledgers WHERE name=?", (name,)
+        ).fetchone()
+        return json.loads(row[0]) if row else []
+
+    @staticmethod
+    def write_ledger(db, name: str, records: list[dict]) -> None:
+        db.execute("DELETE FROM ledgers WHERE name=?", (name,))
+        db.execute(
+            "INSERT INTO ledgers VALUES (?,?)",
+            (name, json.dumps(records, ensure_ascii=False)),
+        )
+
+    @contextmanager
+    def transaction(self):
+        """跨账本/模块的单一写事务，避免多连接争用 SQLite 写锁。"""
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            token = self.active.set((db, None, None))
+            try:
+                yield db
+            finally:
+                self.active.reset(token)
+
+    @contextmanager
+    def ledger_edit(self, name: str):
+        """打开领域账本写事务，事务内对模块表与其它账本的读取共享同一快照。"""
+        with self.transaction() as db:
+            records = self.read_ledger(db, name)
+            yield records
+            self.write_ledger(db, name, records)
 
     def rows(self, module):
         active = self.active.get()

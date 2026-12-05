@@ -3,6 +3,7 @@
     <aside class="app-side">
       <h1 class="app-title">合同审查台</h1>
       <nav class="nav-list">
+        <RouterLink class="nav-item" to="/coverage">条款覆盖核验</RouterLink>
         <RouterLink v-for="item in navItems" :key="item.path" :to="item.path" class="nav-item">
           {{ item.label }}
         </RouterLink>
